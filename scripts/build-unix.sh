@@ -8,6 +8,8 @@ app="${AXP_APP_NAME:-counter}"
 guest="${AXP_GUEST_LL:-$vendor/atto-xp-examples/guest/$app.ll}"
 smoke_c="${AXP_SMOKE_C:-$vendor/atto-xp-examples/apps/$app/smoke.c}"
 action="${AXP_ACTION:-build}"
+# Strict consumer mode refuses implicit vendored IR and verifies exact bytes.
+bash "$root/scripts/verify-pinned-guest.sh"
 case "$(uname -s)" in
   Darwin) platform=macos ;;
   Linux) platform=linux ;;
@@ -64,6 +66,9 @@ else
     "-I$vendor/atto-xp-abi/include" "-I$vendor/atto-xp-runtime/include" \
     "$root/native/linux/attoxp_gtk.c" "${objects[@]}" "${gtk_libs[@]}" -pthread -o "$binary"
 fi
+
+# Detect guest IR replacement between source admission and platform linking.
+bash "$root/scripts/verify-pinned-guest.sh"
 
 case "$action" in
   build) echo "built $binary" ;;
