@@ -7,6 +7,27 @@ Native desktop adapters for macOS, Windows and Linux.
 
 ## Scope
 
+## Strict compiler-generated IR input
+
+`axp --guest-origin compiler` supplies an exact SHA-256 pin for its generated
+LLVM guest object. When running a platform script directly, require it explicitly:
+
+```sh
+AXP_REQUIRE_PINNED_GUEST=1 \
+AXP_GUEST_LL=/absolute/path/to/counter.ll \
+AXP_GUEST_LL_SHA256=<64-lowercase-hex-SHA256> \
+AXP_APP_NAME=counter AXP_ACTION=smoke bash scripts/build-unix.sh
+```
+
+Windows uses the same environment variables with
+`pwsh -File scripts/build-windows.ps1`. The scripts validate the IR bytes
+before compilation and after linking and reject symlinks, stale inputs, and
+noncanonical digests. Test without native UI dependencies using
+`bash tests/pinned_guest_ir.test.sh` and on PowerShell using
+`pwsh -File tests/pinned_guest_windows.test.ps1`.
+Byte checks do not establish signed provenance or GUI/device readiness.
+
+
 Window lifecycle, UI-thread dispatcher, native handles, capability boundaries and platform-specific accessibility semantics.
 
 ## First AttoLang source
