@@ -19,6 +19,14 @@ int main(void) {
   assert(axp_desktop_preflight(&w,&q)==AXP_D_REVISION);
   q.expected_revision=0;
   assert(axp_desktop_render(&q)==AXP_D_UNSUPPORTED_RENDERER);
+  assert(axp_desktop_admit_event(&w,&q)==AXP_D_PREFLIGHT_ONLY);
+  q.expected_revision=1;
+  assert(axp_desktop_admit_event(&w,&q)==AXP_D_REVISION);
+  q.expected_revision=0; q.actor_capability_valid=0;
+  assert(axp_desktop_admit_event(&w,&q)==AXP_D_DENIED);
+  q.actor_capability_valid=1; q.on_platform_ui_thread=0;
+  assert(axp_desktop_admit_event(&w,&q)==AXP_D_WRONG_THREAD);
+  q.on_platform_ui_thread=1;
   q.on_platform_ui_thread=0;
   assert(axp_desktop_close(&w,&q)==AXP_D_WRONG_THREAD);
   assert(w.alive);

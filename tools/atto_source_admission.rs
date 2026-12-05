@@ -2,6 +2,7 @@
 //! Source hygiene only: does not parse or execute AttoLang and cannot replace
 //! native ABI, compiled guest, signed device or independent provenance checks.
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -24,6 +25,15 @@ fn check_atto_bytes(path: &str, data: &[u8]) -> Result<(), String> {
         return Err(format!("{path}: forbidden source control byte"));
     }
     Ok(())
+}
+
+// Bound allocation before validation, including a file that grows after metadata.
+fn read_checked(path: &str, reader: impl Read) -> Result<(), String> {
+    let mut bytes = Vec::new();
+    reader.take((MAX_ATTO_SOURCE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{path}: cannot read source: {e}"))?;
+    check_atto_bytes(path, &bytes)
 }
 
 fn tracked_atto_paths() -> Result<Vec<String>, String> {
@@ -56,8 +66,11 @@ fn scan() -> Result<(), String> {
         if !kind.file_type().is_file() {
             return Err(format!("{path}: tracked .atto must be a regular file"));
         }
-        let bytes = fs::read(&path).map_err(|e| format!("{path}: cannot read source: {e}"))?;
-        check_atto_bytes(&path, &bytes)?;
+        if kind.len() > MAX_ATTO_SOURCE_BYTES as u64 {
+            return Err(format!("{path}: .atto source exceeds 1 MiB"));
+        }
+        let file = fs::File::open(&path).map_err(|e| format!("{path}: cannot open source: {e}"))?;
+        read_checked(&path, file)?;
         count += 1;
     }
     println!("ATTOXP_ATTO_SOURCE_ADMISSION_PASS tracked_atto_files={count} class=HOST_SOURCE_ONLY");
@@ -109,6 +122,15 @@ mod tests {
     fn utf8_with_normal_newlines_and_tabs_admits() {
         assert!(check_atto_bytes("x.atto", b"\tlet x = 1;\r\n").is_ok());
     }
+    #[test]
+    fn reader_consumes_at_most_limit_plus_one() {
+        let mut input = std::io::Cursor::new(vec![b'x'; MAX_ATTO_SOURCE_BYTES * 2]);
+        assert!(read_checked("large.atto", &mut input).is_err());
+        assert_eq!(input.position(), (MAX_ATTO_SOURCE_BYTES + 1) as u64);
+        let mut exact = std::io::Cursor::new(vec![b'x'; MAX_ATTO_SOURCE_BYTES]);
+        assert!(read_checked("exact.atto", &mut exact).is_ok());
+    }
+
     #[test]
     fn oversized_source_denied_at_boundary() {
         assert!(check_atto_bytes("x.atto", &vec![b'x'; MAX_ATTO_SOURCE_BYTES]).is_ok());

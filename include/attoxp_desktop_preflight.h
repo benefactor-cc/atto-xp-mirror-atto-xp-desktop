@@ -31,5 +31,9 @@ axp_desktop_status axp_desktop_preflight(const axp_desktop_window *window,
 /* Closing must be an authorized UI-thread operation, never a raw pointer command. */
 axp_desktop_status axp_desktop_close(axp_desktop_window *window,
                                       const axp_desktop_request *request);
+/* Read-only event check: queued window callbacks must be revalidated on delivery.
+ * A successful result is admission only, never evidence of OS rendering. */
+axp_desktop_status axp_desktop_admit_event(const axp_desktop_window *window,
+                                           const axp_desktop_request *request);
 axp_desktop_status axp_desktop_render(const axp_desktop_request *request);
 #endif
