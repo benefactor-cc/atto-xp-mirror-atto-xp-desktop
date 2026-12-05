@@ -7,8 +7,10 @@
 #include "attoxp_app.h"
 #include "attoxp_smoke.h"
 #include "attoxp_wire_v1.h"
+#include "../shared/attoxp_drain_epoch.h"
 
 static axp_app *g_app;
+static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
 static GtkWidget *g_views[AXP_UI_MAX_NODES + 1u];
 static GtkWindow *g_window;
 static pthread_t g_ui_thread;
@@ -17,14 +19,25 @@ static int g_exit_code;
 
 static int is_ui(void *ctx) { (void)ctx; return pthread_equal(pthread_self(), g_ui_thread); }
 
-static gboolean drain_idle(gpointer app) {
-  /* Do not dereference an idle-task pointer after the GTK application stops. */
-  if (g_app && g_app == (axp_app *)app) axp_app_drain(g_app);
+static gboolean drain_idle(gpointer data) {
+  const axp_drain_ticket *ticket = (const axp_drain_ticket *)data;
+  /* Revalidate both allocation address and never-reused generation on the
+   * GTK UI thread before touching native state; same-address ABA is denied. */
+  if (g_app && axp_drain_accepts(&g_epoch, *ticket, (uintptr_t)g_app))
+    axp_app_drain(g_app);
   return G_SOURCE_REMOVE;
 }
 static void post_drain(void *ctx, axp_app *app) {
   (void)ctx;
-  g_idle_add(drain_idle, app);
+  axp_drain_ticket ticket;
+  if (!axp_drain_snapshot(&g_epoch, (uintptr_t)app, &ticket)) return;
+  axp_drain_ticket *owned = g_try_new(axp_drain_ticket, 1);
+  if (!owned) return; /* Allocation failure is not evidence of a drained event. */
+  *owned = ticket;
+  /* g_free is invoked after dispatch or source cancellation; queued data
+   * owns only ticket bytes and never owns the native app allocation. */
+  if (!g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, drain_idle, owned, g_free))
+    g_free(owned);
 }
 
 static void on_clicked(GtkButton *button, gpointer data) {
@@ -144,7 +157,18 @@ static void activate(GtkApplication *application, gpointer unused) {
       sizeof adapter, 0, NULL, is_ui, post_drain, create_node, set_text, remove_node, NULL, quarantined,
   };
   const axp_ui_result created = axp_app_create(axp_guest_linked(), &adapter, &g_app);
-  const axp_ui_result started = created == AXP_UI_OK ? axp_app_start(g_app) : created;
+  axp_ui_result started = created;
+  if (created == AXP_UI_OK) {
+    started = axp_drain_bind(&g_epoch, (uintptr_t)g_app)
+                  ? axp_app_start(g_app) : AXP_UI_BAD_ARGUMENT;
+    if (started != AXP_UI_OK) {
+      axp_app *retiring = g_app;
+      g_app = NULL;
+      axp_drain_retire(&g_epoch, (uintptr_t)retiring);
+      axp_app_close(retiring);
+      axp_app_destroy(retiring);
+    }
+  }
   gtk_window_present(g_window);
   if (started != AXP_UI_OK) {
     fprintf(stderr, "AXP_SMOKE FAIL start status=%d\n", started);
@@ -165,6 +189,7 @@ int main(int argc, char **argv) {
   if (g_app) {
     axp_app *retiring = g_app;
     g_app = NULL;
+    axp_drain_retire(&g_epoch, (uintptr_t)retiring);
     axp_app_close(retiring);
     axp_app_destroy(retiring);
   }

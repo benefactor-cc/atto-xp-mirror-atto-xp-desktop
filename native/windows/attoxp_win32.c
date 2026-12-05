@@ -11,6 +11,7 @@
 #include "attoxp_app.h"
 #include "attoxp_smoke.h"
 #include "attoxp_wire_v1.h"
+#include "../shared/attoxp_drain_epoch.h"
 
 #define WM_AXP_DRAIN (WM_APP + 1)
 #define SMOKE_TIMER 1
@@ -28,6 +29,7 @@ typedef struct node {
 } node;
 
 static axp_app *g_app;
+static axp_drain_epoch g_epoch = AXP_DRAIN_EPOCH_INIT;
 static node g_nodes[AXP_UI_MAX_NODES + 1u];
 static HWND g_window;
 static DWORD g_ui_thread;
@@ -39,7 +41,14 @@ static int is_ui(void *ctx) { (void)ctx; return GetCurrentThreadId() == g_ui_thr
 
 static void post_drain(void *ctx, axp_app *app) {
   (void)ctx;
-  PostMessageW(g_window, WM_AXP_DRAIN, 0, (LPARAM)app);
+  axp_drain_ticket ticket;
+  if (!axp_drain_snapshot(&g_epoch, (uintptr_t)app, &ticket)) return;
+  /* Win32 WPARAM/LPARAM are pointer-width: split the full 64-bit epoch so
+   * 32-bit builds also retain the nonwrapping generation. Do not queue
+   * an unowned app pointer for later dereferencing. */
+  PostMessageW(g_window, WM_AXP_DRAIN,
+               (WPARAM)(uint32_t)ticket.generation,
+               (LPARAM)(uint32_t)(ticket.generation >> 32));
 }
 
 static int to_wide(const char *text, wchar_t *out, int capacity) {
@@ -165,10 +174,16 @@ static int smoke_ready(void *ctx) {
 
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   switch (message) {
-    case WM_AXP_DRAIN:
-      /* A queued message must not dereference a retired app pointer. */
-      if (g_app && (axp_app *)lparam == g_app) axp_app_drain(g_app);
+    case WM_AXP_DRAIN: {
+      const uint64_t generation = (uint64_t)(uint32_t)wparam |
+                                  ((uint64_t)(uint32_t)lparam << 32);
+      const axp_drain_ticket ticket = {(uintptr_t)g_app, generation};
+      /* No raw callback pointer is consumed. Old messages cannot wake a
+       * new app at the same malloc address after scene retirement. */
+      if (g_app && axp_drain_accepts(&g_epoch, ticket, (uintptr_t)g_app))
+        axp_app_drain(g_app);
       return 0;
+    }
     case WM_COMMAND: {
       const uint32_t id = (uint32_t)LOWORD(wparam);
       /* WM_COMMAND with a forged button id and NULL/alien HWND must not
@@ -225,7 +240,18 @@ int main(void) {
       sizeof adapter, 0, NULL, is_ui, post_drain, create_node, set_text, remove_node, NULL, quarantined,
   };
   const axp_ui_result created = axp_app_create(axp_guest_linked(), &adapter, &g_app);
-  const axp_ui_result started = created == AXP_UI_OK ? axp_app_start(g_app) : created;
+  axp_ui_result started = created;
+  if (created == AXP_UI_OK) {
+    started = axp_drain_bind(&g_epoch, (uintptr_t)g_app)
+                  ? axp_app_start(g_app) : AXP_UI_BAD_ARGUMENT;
+    if (started != AXP_UI_OK) {
+      axp_app *retiring = g_app;
+      g_app = NULL;
+      axp_drain_retire(&g_epoch, (uintptr_t)retiring);
+      axp_app_close(retiring);
+      axp_app_destroy(retiring);
+    }
+  }
   ShowWindow(g_window, SW_SHOWDEFAULT);
   UpdateWindow(g_window);
   const int smoke = getenv("AXP_SMOKE") != NULL;
@@ -276,6 +302,7 @@ int main(void) {
   if (g_app) {
     axp_app *retiring = g_app;
     g_app = NULL;
+    axp_drain_retire(&g_epoch, (uintptr_t)retiring);
     axp_app_close(retiring);
     axp_app_destroy(retiring);
   }
