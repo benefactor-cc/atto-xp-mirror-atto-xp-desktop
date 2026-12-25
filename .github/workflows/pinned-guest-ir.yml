@@ -1,0 +1,42 @@
+name: AttoXP desktop pinned guest IR host admission
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  pinned-ir-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source head
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+      - name: Validate shell scripts and run strict IR admission negatives
+        run: |
+          bash -n scripts/verify-pinned-guest.sh
+          bash -n tests/pinned_guest_ir.test.sh
+          bash tests/pinned_guest_ir.test.sh
+  pinned-ir-win32:
+    runs-on: windows-2022
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact source head
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if ((git rev-parse HEAD).Trim() -cne "$env:EXPECTED_SHA") { throw 'Wrong checkout HEAD' }
+      - name: Run PowerShell guest IR admission negatives (no GUI/guest claim)
+        shell: pwsh
+        run: |
+          ./tests/pinned_guest_windows.test.ps1

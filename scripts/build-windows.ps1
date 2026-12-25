@@ -7,6 +7,8 @@ $app = if ($env:AXP_APP_NAME) { $env:AXP_APP_NAME } else { 'counter' }
 $guest = if ($env:AXP_GUEST_LL) { $env:AXP_GUEST_LL } else { Join-Path $vendor "atto-xp-examples/guest/$app.ll" }
 $smoke = if ($env:AXP_SMOKE_C) { $env:AXP_SMOKE_C } else { Join-Path $vendor "atto-xp-examples/apps/$app/smoke.c" }
 $action = if ($env:AXP_ACTION) { $env:AXP_ACTION } else { 'build' }
+# Check exact IR bytes before any native compilation.
+& "$PSScriptRoot/verify-pinned-guest.ps1" | Out-Null
 $out = if ($env:AXP_OUT) { $env:AXP_OUT } else { Join-Path $root ".build/windows/$app" }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
@@ -29,6 +31,9 @@ Invoke-Checked clang @(
   "$vendor/atto-xp-runtime/native/attoxp_smoke.c",
   $smoke, "$root/native/windows/attoxp_win32.c", $guestObject,
   '-luser32', '-lgdi32', '-lbcrypt', '-o', $binary)
+
+# Revalidate IR bytes after linking, before executing the app.
+& "$PSScriptRoot/verify-pinned-guest.ps1" | Out-Null
 
 switch ($action) {
   'build' { Write-Output "built $binary" }
