@@ -35,7 +35,10 @@ static void put_i64(axp_wire_writer *w, int64_t value) {
   put_bytes(w, b, 8);
 }
 
-void axp_wire_tree_init(axp_wire_tree *tree) { memset(tree, 0, sizeof(*tree)); }
+void axp_wire_tree_init(axp_wire_tree *tree) {
+  if (!tree) return;
+  memset(tree, 0, sizeof(*tree));
+}
 
 int axp_wire_valid_text(const uint8_t *s, size_t len) {
   /* Public entrypoint: invalid text pointers must not be dereferenced. */
@@ -71,6 +74,7 @@ int axp_wire_valid_text(const uint8_t *s, size_t len) {
 }
 
 void axp_wire_cursor_init(axp_wire_cursor *c, const uint8_t *data, size_t size) {
+  if (!c) return;
   c->data = data;
   c->size = size;
   c->offset = 0;
@@ -162,7 +166,10 @@ axp_ui_result axp_wire_validate(const axp_wire_tree *before, const uint8_t *data
     return AXP_UI_BAD_ARGUMENT;
   if (operation_count == 0 || operation_count > ATTOXP_UI_MAX_OPS)
     return AXP_UI_QUOTA;
-  memcpy(t, before, sizeof(*t));
+  /* Validate against a private staged copy. A rejected batch leaves the
+   * caller's output tree untouched instead of exposing partial mutation. */
+  axp_wire_tree staged;
+  memcpy(&staged, before, sizeof(staged));
 
   axp_wire_cursor cursor;
   axp_wire_cursor_init(&cursor, data, size);
@@ -174,15 +181,15 @@ axp_ui_result axp_wire_validate(const axp_wire_tree *before, const uint8_t *data
     if (more == 0) break;
     if (++seen > operation_count) return AXP_UI_BAD_ARGUMENT;
     if (!valid_id(op.id)) return AXP_UI_BAD_ARGUMENT;
-    axp_wire_node *n = &t->nodes[op.id];
+    axp_wire_node *n = &staged.nodes[op.id];
     switch (op.code) {
       case AXP_WIRE_CREATE: {
         if (n->live || !known_kind(op.kind)) return AXP_UI_BAD_ARGUMENT;
         if (op.parent == 0) {
           if (op.id != 1) return AXP_UI_BAD_ARGUMENT;
         } else {
-          if (!valid_id(op.parent) || !t->nodes[op.parent].live ||
-              !is_container(t->nodes[op.parent].kind))
+          if (!valid_id(op.parent) || !staged.nodes[op.parent].live ||
+              !is_container(staged.nodes[op.parent].kind))
             return AXP_UI_BAD_ARGUMENT;
         }
         if (op.id == 1 && op.parent != 0) return AXP_UI_BAD_ARGUMENT;
@@ -195,8 +202,8 @@ axp_ui_result axp_wire_validate(const axp_wire_tree *before, const uint8_t *data
         n->parent = op.parent;
         n->children = 0;
         n->action = op.action;
-        t->live_count++;
-        if (op.parent) t->nodes[op.parent].children++;
+        staged.live_count++;
+        if (op.parent) staged.nodes[op.parent].children++;
         break;
       }
       case AXP_WIRE_SET_TEXT:
@@ -211,9 +218,9 @@ axp_ui_result axp_wire_validate(const axp_wire_tree *before, const uint8_t *data
       case AXP_WIRE_REMOVE:
         /* Leaves first, so a native toolkit never sees a live orphan. */
         if (!n->live || n->children != 0) return AXP_UI_BAD_ARGUMENT;
-        if (n->parent) t->nodes[n->parent].children--;
+        if (n->parent) staged.nodes[n->parent].children--;
         memset(n, 0, sizeof(*n));
-        t->live_count--;
+        staged.live_count--;
         break;
       default:
         return AXP_UI_BAD_ARGUMENT;
@@ -221,20 +228,26 @@ axp_ui_result axp_wire_validate(const axp_wire_tree *before, const uint8_t *data
   }
   if (seen != operation_count) return AXP_UI_BAD_ARGUMENT;
   /* A committed scene always has a root. */
-  if (t->live_count == 0 || !t->nodes[1].live) return AXP_UI_BAD_ARGUMENT;
+  if (staged.live_count == 0 || !staged.nodes[1].live) return AXP_UI_BAD_ARGUMENT;
+  memcpy(t, &staged, sizeof(*t));
   return AXP_UI_OK;
 }
 
 void axp_wire_writer_init(axp_wire_writer *w, uint8_t *data, size_t capacity) {
+  if (!w) return;
   w->data = data;
   w->capacity = capacity;
   w->size = 0;
   w->op_count = 0;
   w->overflowed = 0;
 }
+static void finish_op(axp_wire_writer *w) {
+  if (w && !w->overflowed) w->op_count++;
+}
 void axp_wire_write_create(axp_wire_writer *w, uint8_t kind, uint32_t id,
                            uint32_t parent, int64_t action, const uint8_t *text,
                            uint32_t text_len) {
+  if (!w) return;
   put_u8(w, AXP_WIRE_CREATE);
   put_u8(w, kind);
   put_u8(w, 0);
@@ -244,7 +257,7 @@ void axp_wire_write_create(axp_wire_writer *w, uint8_t kind, uint32_t id,
   put_i64(w, action);
   put_u32(w, text_len);
   put_bytes(w, text, text_len);
-  w->op_count++;
+  finish_op(w);
 }
 static void put_op_header(axp_wire_writer *w, uint8_t code, uint32_t id) {
   put_u8(w, code);
@@ -255,17 +268,20 @@ static void put_op_header(axp_wire_writer *w, uint8_t code, uint32_t id) {
 }
 void axp_wire_write_set_text(axp_wire_writer *w, uint32_t id, const uint8_t *text,
                              uint32_t text_len) {
+  if (!w) return;
   put_op_header(w, AXP_WIRE_SET_TEXT, id);
   put_u32(w, text_len);
   put_bytes(w, text, text_len);
-  w->op_count++;
+  finish_op(w);
 }
 void axp_wire_write_set_action(axp_wire_writer *w, uint32_t id, int64_t action) {
+  if (!w) return;
   put_op_header(w, AXP_WIRE_SET_ACTION, id);
   put_i64(w, action);
-  w->op_count++;
+  finish_op(w);
 }
 void axp_wire_write_remove(axp_wire_writer *w, uint32_t id) {
+  if (!w) return;
   put_op_header(w, AXP_WIRE_REMOVE, id);
-  w->op_count++;
+  finish_op(w);
 }

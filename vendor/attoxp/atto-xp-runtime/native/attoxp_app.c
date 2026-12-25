@@ -368,12 +368,22 @@ axp_ui_result axp_app_create(const axp_guest_v1 *guest, const axp_adapter_v1 *ad
   a->adapter = *adapter;
   a->trace = 14695981039346656037ull;
   a->principal.actor = 1;
+  if (axp_mutex_init(&a->queue_mu) != 0) {
+    free(a);
+    return AXP_UI_QUOTA;
+  }
+  if (axp_table_init(&a->table) != AXP_H_OK) {
+    axp_mutex_destroy(&a->queue_mu);
+    free(a);
+    return AXP_UI_QUOTA;
+  }
   uint64_t scene_hi, scene_lo;
-  if (axp_mutex_init(&a->queue_mu) != 0 || axp_table_init(&a->table) != AXP_H_OK ||
-      !random_u64(&a->principal.app) || !random_u64(&a->principal.scene) ||
+  if (!random_u64(&a->principal.app) || !random_u64(&a->principal.scene) ||
       !random_u64(&scene_hi) || !random_u64(&scene_lo) ||
       axp_table_open(&a->table, a->principal, HANDLE_KIND_SCENE, scene_hi, scene_lo,
                      &a->scene) != AXP_H_OK) {
+    axp_table_destroy(&a->table);
+    axp_mutex_destroy(&a->queue_mu);
     free(a);
     return AXP_UI_QUOTA;
   }
@@ -468,8 +478,21 @@ axp_ui_result axp_app_close(axp_app *a) {
 
 void axp_app_destroy(axp_app *a) {
   if (!a) return;
-  axp_table_destroy(&a->table);
-  axp_mutex_destroy(&a->queue_mu);
+  /* Destruction is terminal even when the caller forgot an explicit close.
+   * Revoke queued work and close the scene before tearing down the table;
+   * otherwise a live handle would make table destruction fail busy while
+   * its mutex is still discarded with the enclosing allocation. */
+  axp_mutex_lock(&a->queue_mu);
+  if (!a->closed) {
+    a->closed = 1;
+    a->queue_head = 0;
+    a->queue_count = 0;
+    memset(a->press_tokens, 0, sizeof a->press_tokens);
+  }
+  axp_mutex_unlock(&a->queue_mu);
+  axp_table_close_scene(&a->table, a->principal.app, a->principal.scene);
+  const axp_h_status destroyed = axp_table_destroy(&a->table);
+  if (destroyed == AXP_H_OK) axp_mutex_destroy(&a->queue_mu);
   free(a);
 }
 
