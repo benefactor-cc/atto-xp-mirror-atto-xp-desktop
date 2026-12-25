@@ -1,0 +1,42 @@
+name: AttoXP desktop native adapter authority and lifetime policy
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  native-adapter-lifecycle-policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # pinned v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact head and immutable source tree
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          printf 'HEAD=%s\nTREE=%s\nRUN_ID=%s\nATTEMPT=%s\n' \
+            "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - name: Execute adversarial source fence policy and mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/native_adapter_lifetime_source_test.py 2>&1 | tee .adapter-guards.log
+          grep -Fx 'ATTOXP_WIN32_COMMAND_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
+          grep -Fx 'ATTOXP_APPKIT_ASYNC_POINTER_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
+          grep -Fx 'ATTOXP_GTK_IDLE_POINTER_SOURCE_MUTANT_CAUGHT' .adapter-guards.log
+      - name: Verify clean immutable source and nonpromotion
+        shell: bash
+        run: |
+          set -euo pipefail
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          echo 'ATTOXP_ADAPTER_LIFETIME_SOURCE_POLICY_ONLY=PASS'
+          echo 'PLATFORM_GUI_RUNTIME_PROOF=SEPARATE_NATIVE_SMOKE'
+          echo 'ATTO_OFFICIAL_COMPILER_GUEST=NOT_EXECUTED'

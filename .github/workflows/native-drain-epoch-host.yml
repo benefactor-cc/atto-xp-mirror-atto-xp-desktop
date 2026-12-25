@@ -1,0 +1,56 @@
+name: AttoXP desktop generation-fenced native drains (host C)
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  desktop-drain-epoch-host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # pinned v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact PR head and source tree
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          printf 'HEAD=%s TREE=%s RUN=%s ATTEMPT=%s\n' \
+            "$(git rev-parse HEAD)" "$(git rev-parse HEAD^{tree})" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      - name: Execute nonwrapping native C epoch test under sanitizers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .build
+          clang -std=c11 -O1 -g -Wall -Wextra -Werror -pedantic -pthread \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            tests/drain_epoch_test.c -o .build/drain_epoch_sanitized
+          ASAN_OPTIONS=detect_leaks=1 .build/drain_epoch_sanitized | tee .build/drain-epoch.log
+          grep -Fx 'ATTOXP_DESKTOP_DRAIN_EPOCH_PASS cycles=20000' .build/drain-epoch.log
+      - name: Execute actual generation-check mutation
+        shell: bash
+        run: |
+          set -euo pipefail
+          CC=clang bash scripts/verify_drain_epoch_mutation.sh | tee .build/drain-epoch-mutation.log
+          grep -Fx 'ATTOXP_DESKTOP_DRAIN_EPOCH_MUTANT_CAUGHT' .build/drain-epoch-mutation.log
+      - name: Verify all native adapter source guards and mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/native_adapter_lifetime_source_test.py 2>&1 | tee .build/adapter-source-mutations.log
+          grep -F 'ATTOXP_WIN32_COMMAND_SOURCE_MUTANT_CAUGHT' .build/adapter-source-mutations.log
+          grep -F 'ATTOXP_APPKIT_ASYNC_POINTER_SOURCE_MUTANT_CAUGHT' .build/adapter-source-mutations.log
+          grep -F 'ATTOXP_GTK_IDLE_POINTER_SOURCE_MUTANT_CAUGHT' .build/adapter-source-mutations.log
+      - name: Preserve evidence ceiling
+        run: |
+          git diff --quiet --exit-code
+          git diff --cached --quiet --exit-code
+          echo 'NATIVE_EPOCH_C_HOST=EXECUTED_IF_JOB_STEPS_NONZERO'
+          echo 'APPKIT_GTK_WIN32_GUI=SEPARATE_WORKFLOW'
+          echo 'OFFICIAL_ATTO_COMPILER_GUEST=NOT_EXECUTED'
